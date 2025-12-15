@@ -1,0 +1,218 @@
+
+React (UI)
+  ↓ fetch()
+FastAPI (REST APIs)
+  ↓
+In-memory task store (list of dicts)
+
+backend/
+ ├── main.py
+ ├── models.py
+ └── storage.py
+
+from pydantic import BaseModel
+from typing import Optional
+from uuid import uuid4
+
+class Task(BaseModel):
+    id: str
+    title: str
+    completed: bool = False
+
+class TaskCreate(BaseModel):
+    title: str
+
+from typing import List
+from models import Task
+from uuid import uuid4
+
+tasks: List[Task] = []
+
+def add_task(title: str) -> Task:
+    task = Task(id=str(uuid4()), title=title)
+    tasks.append(task)
+    return task
+
+def get_tasks() -> List[Task]:
+    return tasks
+
+def toggle_task(task_id: str) -> Task | None:
+    for task in tasks:
+        if task.id == task_id:
+            task.completed = not task.completed
+            return task
+    return None
+
+def delete_task(task_id: str) -> bool:
+    global tasks
+    before = len(tasks)
+    tasks = [t for t in tasks if t.id != task_id]
+    return len(tasks) < before
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from models import Task, TaskCreate
+import storage
+
+app = FastAPI(title="Task Board API")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+@app.get("/tasks", response_model=list[Task])
+def list_tasks():
+    return storage.get_tasks()
+
+@app.post("/tasks", response_model=Task)
+def create_task(task: TaskCreate):
+    if not task.title.strip():
+        raise HTTPException(status_code=400, detail="Task title required")
+    return storage.add_task(task.title)
+
+@app.patch("/tasks/{task_id}", response_model=Task)
+def toggle_task(task_id: str):
+    task = storage.toggle_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return task
+
+@app.delete("/tasks/{task_id}")
+def delete_task(task_id: str):
+    success = storage.delete_task(task_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return {"status": "deleted"}
+
+src/
+ ├── App.jsx
+ ├── components/
+ │    ├── TaskItem.jsx
+ │    └── ProgressBar.jsx
+ └── api.js
+
+const API_URL = "http://localhost:8000";
+
+export const fetchTasks = () =>
+  fetch(`${API_URL}/tasks`).then(res => res.json());
+
+export const addTask = (title) =>
+  fetch(`${API_URL}/tasks`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title }),
+  }).then(res => res.json());
+
+export const toggleTask = (id) =>
+  fetch(`${API_URL}/tasks/${id}`, { method: "PATCH" })
+    .then(res => res.json());
+
+export const deleteTask = (id) =>
+  fetch(`${API_URL}/tasks/${id}`, { method: "DELETE" });
+
+export default function ProgressBar({ completed, total }) {
+  const percent = total === 0 ? 0 : Math.round((completed / total) * 100);
+
+  return (
+    <div className="mb-4">
+      <div className="text-sm mb-1">{percent}% completed</div>
+      <div className="w-full bg-gray-200 rounded-full h-2">
+        <div
+          className="bg-green-500 h-2 rounded-full transition-all"
+          style={{ width: `${percent}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+export default function TaskItem({ task, onToggle, onDelete }) {
+  return (
+    <div className="flex items-center justify-between bg-white p-3 rounded shadow">
+      <div className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={task.completed}
+          onChange={() => onToggle(task.id)}
+        />
+        <span className={task.completed ? "line-through text-gray-400" : ""}>
+          {task.title}
+        </span>
+      </div>
+      <button
+        onClick={() => onDelete(task.id)}
+        className="text-red-500 text-sm"
+      >
+        Delete
+      </button>
+    </div>
+  );
+}
+
+import { useEffect, useState } from "react";
+import { fetchTasks, addTask, toggleTask, deleteTask } from "./api";
+import TaskItem from "./components/TaskItem";
+import ProgressBar from "./components/ProgressBar";
+
+export default function App() {
+  const [tasks, setTasks] = useState([]);
+  const [title, setTitle] = useState("");
+
+  useEffect(() => {
+    fetchTasks().then(setTasks);
+  }, []);
+
+  const completed = tasks.filter(t => t.completed).length;
+
+  const handleAdd = async () => {
+    if (!title.trim()) return;
+    const newTask = await addTask(title);
+    setTasks([...tasks, newTask]);
+    setTitle("");
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-100 flex justify-center p-6">
+      <div className="w-full max-w-md">
+        <h1 className="text-2xl font-bold mb-4">Task Board</h1>
+
+        <ProgressBar completed={completed} total={tasks.length} />
+
+        <div className="flex gap-2 mb-4">
+          <input
+            className="flex-1 border rounded px-2"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Add a task..."
+          />
+          <button
+            onClick={handleAdd}
+            className="bg-blue-500 text-white px-4 rounded"
+          >
+            Add
+          </button>
+        </div>
+
+        <div className="space-y-2">
+          {tasks.map(task => (
+            <TaskItem
+              key={task.id}
+              task={task}
+              onToggle={async id => {
+                const updated = await toggleTask(id);
+                setTasks(tasks.map(t => t.id === id ? updated : t));
+              }}
+              onDelete={async id => {
+                await deleteTask(id);
+                setTasks(tasks.filter(t => t.id !== id));
+              }}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
